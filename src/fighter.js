@@ -741,6 +741,16 @@ export class Fighter {
     return res;
   }
 
+  // What the attacker's device expects a hit to do, so it can show something at once instead of
+  // waiting for the victim's device to answer. Changes nothing; the victim still has the final say.
+  estimateHit(h) {
+    const isArm = h.part >= P.LUA && h.part <= P.RFA;
+    const full = h.pow * (h.type === HOOK ? 1.5 : 0.85);
+    if (this.isDown) return { dmg: 0, blk: 0 };
+    if (this.blocking) return { dmg: isArm ? Math.max(h.type === HOOK ? 0.8 : 0.4, full * 0.14) : full * PART_MULT[h.part] * 0.2, blk: isArm ? 2 : 1 };
+    return { dmg: full * PART_MULT[h.part], blk: 0 };
+  }
+
   // ---- networking helpers ----
   packPose(out) {
     for (let i = 0, o = 0; i < NP; i++) {

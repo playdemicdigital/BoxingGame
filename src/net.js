@@ -23,7 +23,7 @@ class NamedChannel {
 
 export class Net {
   constructor() {
-    this.kind = 'room'; this.joinWait = 7; this.joinFailed = false;
+    this.kind = 'room'; this.joinWait = 7; this.joinFailed = false; this.sendEvery = 32;
     this.room = null; this.status = 'connecting'; // connecting | online | offline
     this.ch = null; this.role = null; this.code = ''; this.name = 'Fighter';
     this.onChange = () => {};
@@ -52,6 +52,7 @@ export class Net {
       text: 'Online fights on this page need you to be signed in to Claude and invited to it. Sparring with the CPU works anywhere.' };
   }
   inviteUrl() { return null; }
+  stats() { return null; }
   setName(n) { this.name = cleanText(n, 14) || 'Fighter'; this.publishLobby(); if (this.ch) this.send({ n: this.name }); }
   publishLobby() {
     if (!this.room) return;

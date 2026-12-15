@@ -1,7 +1,7 @@
 // Glass Jaw: game loop, match flow, HUD, lobby screens.
 import { makeWorld, H } from './phys.js';
-import { Fighter, P, JAB, HOOK, DOWN, rot } from './fighter.js';
-import { Stage, FighterView } from './render.js';
+import { Fighter, P, NP, JAB, HOOK, DOWN, rot } from './fighter.js';
+import { Stage, FighterView, uploadSkins } from './render.js';
 import { Blood } from './fx.js';
 import { Sfx } from './audio.js';
 import { Input } from './input.js';
@@ -191,7 +191,7 @@ function startPractice() {
 function startNet(asHost) {
   S.mode = 'net'; S.me = asHost ? 0 : 1; S.auth = asHost; S.bot = [false, false];
   F[0].setKinematic(!asHost); F[1].setKinematic(asHost);
-  np.reset();
+  np.reset(); pend.length = 0; flinch.length = 0; linkWarned = false;
   const on = S.opp ? cleanText(S.opp.presence.n, 14) || 'Fighter' : 'Fighter';
   S.names = asHost ? [net.name, on] : [on, net.name];
   S.ready = false; net.send({ rdy: 0 });
@@ -212,13 +212,15 @@ function worldPoint(i, part, lp) {
   tv.x += b.position.x; tv.y += b.position.y; tv.z += b.position.z; return tv;
 }
 function applyResult(v, res, headTotal, silent) {
+  // silent: the answer to a punch this device threw online. Its impact was already shown when it landed here.
+  if (silent) for (let i = pend.length - 1; i >= 0; i--) if (pend[i].id === res.id) pend.splice(i, 1);
   if (res.ign) return;
   const quiet = S.mode === 'attract';
   const p = worldPoint(v, res.part, res.lp), px = p.x, py = p.y, pz = p.z;
   if (!silent && !quiet) sfx.punch(res.dmg * 1.1 + (res.type === HOOK ? 3 : 1), res.blk > 0);
   V[v].markHit(res.part, res.lp, res.dmg, res.blk > 0, headTotal);
   const d = res.dir;
-  if (res.blk) blood.spray(px, py, pz, -d[0], 0.5, -d[2], 4, 2.2, 0.8, 1);
+  if (res.blk) { if (!silent) blood.spray(px, py, pz, -d[0], 0.5, -d[2], 4, 2.2, 0.8, 1); }
   else if (res.dmg >= 1.5) {
     blood.spray(px, py, pz, d[0], d[1] + 0.3, d[2], 5 + Math.min(8, res.dmg | 0), 3.2, 0.7, 1);
     if (res.part === P.HEAD && headTotal > 12 && res.dmg >= 2.5) {
@@ -242,12 +244,50 @@ function applyResult(v, res, headTotal, silent) {
   if (res.kd && !quiet) sfx.cheer(1.3);
 }
 const hits = [], due = [];
+// Online, the victim's device decides what a hit did, and its answer takes a moment to come back.
+// Until then the puncher's screen shows its own best guess: spray, a flinch, and the health coming off.
+const pend = [];     // { id, dmg, at }  damage shown ahead of the answer
+const flinch = [];   // { part, dx, dy, dz, amp, t0 }
+const CHAIN = (() => { // how far each body part is from each other one, counted in joints
+  const link = [[0, 1], [1, 2], [1, 3], [3, 4], [1, 5], [5, 6], [0, 7], [7, 8], [0, 9], [9, 10]];
+  const d = []; for (let i = 0; i < NP; i++) { d.push(new Array(NP).fill(99)); d[i][i] = 0; }
+  for (let n = 0; n < NP; n++) for (const [a, b] of link) for (let i = 0; i < NP; i++) {
+    if (d[i][a] + 1 < d[i][b]) d[i][b] = d[i][a] + 1;
+    if (d[i][b] + 1 < d[i][a]) d[i][a] = d[i][b] + 1;
+  }
+  return d.map((row) => row.map((k) => Math.pow(0.58, k)));
+})();
+function predictHit(v, h, now) {
+  const f = F[v], est = f.estimateHit(h);
+  const p = worldPoint(v, h.part, h.lp), d = h.dir;
+  blood.spray(p.x, p.y, p.z, est.blk ? -d[0] : d[0], 0.5, est.blk ? -d[2] : d[2], est.blk ? 4 : 6, est.blk ? 2.2 : 3.0, 0.8, 1);
+  if (f.isDown) return;
+  pend.push({ id: h.id, dmg: est.dmg, at: now });
+  const amp = Math.min(0.1, h.pow * (h.type === HOOK ? 0.0085 : 0.0055)) * (est.blk ? 0.4 : 1);
+  flinch.push({ part: h.part, dx: d[0], dy: d[1] * 0.4, dz: d[2], amp, t0: now });
+  if (flinch.length > 4) flinch.shift();
+}
+// nudge the copy of the opponent that this device shows, in the direction it was just hit
+function applyFlinch(rf, now) {
+  for (let k = flinch.length - 1; k >= 0; k--) {
+    const fl = flinch[k], x = (now - fl.t0) / 60;
+    if (x > 7.5) { flinch.splice(k, 1); continue; }
+    const a = fl.amp * x * Math.exp(1 - x), w = CHAIN[fl.part];
+    for (let i = 0; i < NP; i++) { const o = i * 3, m = a * w[i]; rf.kp[o] += fl.dx * m; rf.kp[o + 1] += fl.dy * m; rf.kp[o + 2] += fl.dz * m; }
+  }
+}
+function pendingDmg(now) {
+  let sum = 0;
+  for (let i = pend.length - 1; i >= 0; i--) { if (now - pend[i].at > 1500) pend.splice(i, 1); else sum += pend[i].dmg; }
+  return sum;
+}
 function routeHit(a, h, now) {
   const v = 1 - a;
   if (F[v].kin) { // online: the victim's own device decides what this hit did
     np.addOutHit(h, now);
     sfx.punch(h.pow * 0.8 + (h.type === HOOK ? 3 : 1), F[v].blocking);
     cam.shake = Math.min(0.05, cam.shake + h.pow * 0.003);
+    predictHit(v, h, now);
   } else {
     const res = F[v].receiveHit(h, 0.6);
     applyResult(v, res, F[v].headDmg, false);
@@ -368,8 +408,8 @@ function roomTick(dt) {
 }
 function netReceive(now) {
   const rf = F[1 - S.me], pr = S.opp && S.opp.presence;
-  if (pr) np.receive(pr, now, rf, (res, head) => applyResult(1 - S.me, res, head, true));
-  np.sample(now, rf);
+  if (pr) np.receive(pr, now, rf, (res, head) => applyResult(1 - S.me, res, head, true), S.opp.at);
+  if (np.sample(now, rf) && flinch.length) applyFlinch(rf, now);
   due.length = 0; np.dueHits(now, due);
   for (const h of due) { const f = F[S.me], res = f.receiveHit(h, 1); np.addResult(res, f.headDmg); applyResult(S.me, res, f.headDmg, false); }
   // sounds for things the other fighter does
@@ -380,7 +420,7 @@ function netReceive(now) {
 }
 let lastSend = 0;
 function netSend(now) {
-  if (now - lastSend < 32) return; lastSend = now;
+  if (now - lastSend < (net.sendEvery || 32)) return; lastSend = now;
   const pl = np.payload(F[S.me], now);
   if (net.role === 'h') pl.g = { id: g.id, ph: g.ph, r: g.r, tl: Math.round(g.tl * 10) / 10, sc: g.sc, w: g.w, how: g.how, pts: g.pts };
   net.send(pl);
@@ -395,7 +435,7 @@ function setTxt(id, v) { if (hc[id] !== v) { hc[id] = v; $(id).textContent = v; 
 const sx = (v) => `scaleX(${v})`;
 function hud() {
   const a = F[S.me], b = F[1 - S.me];
-  const ha = Math.max(0, Math.round(a.hp)) / 100, hb = Math.max(0, Math.round(b.hp)) / 100;
+  const ha = Math.max(0, Math.round(a.hp)) / 100, hb = Math.max(0, Math.round(b.hp - (pend.length ? pendingDmg(performance.now()) : 0))) / 100;
   setT('hp0', ha, sx); setT('hpg0', ha, sx); setT('hp1', hb, sx); setT('hpg1', hb, sx);
   setT('st0', Math.round(a.st) / 100, sx); setT('st1', Math.round(b.st) / 100, sx);
   const low = a.st < 14;
@@ -575,12 +615,55 @@ function bindUI() {
 // ------------------------------------------------------------------------------------------
 // main loop
 // ------------------------------------------------------------------------------------------
-let last = performance.now(), acc = 0, uiT = 0, perfT = 0, perfN = 0, perfBad = 0, quality = 2;
+let last = performance.now(), acc = 0, uiT = 0;
+// Frame pacing: steps the picture quality down while frames come slowly, and feeds the small readout.
+const MAX_STEPS = 12; // physics steps one frame may catch up on: the fight stays full speed down to 10 frames a second
+const pace = { buf: [], t: 0, bad: 0, hold: 3, ema: 16.7, statT: 0, base: null, locked: false };
+let linkWarned = false;
+function paceFrame(ms) {
+  if (ms > 250) return; // came back from the background
+  pace.ema += (ms - pace.ema) * 0.08;
+  pace.buf.push(ms); pace.t += ms;
+  if (pace.t < 1000) return;
+  const b = pace.buf.sort((x, y) => x - y), lo = (b.length * 0.1) | 0, hi = Math.max(lo + 1, (b.length * 0.9) | 0);
+  let sum = 0; for (let i = lo; i < hi; i++) sum += b[i];
+  const typical = sum / (hi - lo);
+  pace.buf = []; pace.t = 0;
+  if (pace.hold > 0) { pace.hold--; return; } // let start-up and quality changes settle first
+  if (pace.locked) return;
+  const lv = stage.level, setLv = (l) => { stage.setLevel(l); layout(); pace.hold = 1; pace.bad = 0; };
+  // Some phones simply cap the page at 30 frames a second (battery saver). If two steps down bought
+  // nothing, the picture was never the problem: put it back and leave it alone.
+  if (pace.base && lv <= pace.base.level - 2 && typical > pace.base.typical * 0.9 && typical < 45) { setLv(pace.base.level); pace.locked = true; return; }
+  // under about 46 frames a second: trade sharpness and shadows for speed. The last step, which makes
+  // the picture soft, is kept for phones that cannot even hold 28.
+  const slow = typical > (lv > 1 ? 21.5 : 36);
+  if (slow && lv > 0) { if (++pace.bad >= 2) { if (!pace.base) pace.base = { level: lv, typical }; setLv(lv - 1); } } else pace.bad = 0;
+}
+function linkReadout(now) {
+  const el = $('netstat'), fps = Math.round(1000 / pace.ema);
+  let text = `${fps} fps`, warn = fps < 26;
+  if (S.mode === 'net') {
+    const st = net.stats();
+    if (st && st.rtt !== null) {
+      const ms = Math.round(st.rtt);
+      text += ` · ${ms} ms${st.relay ? ' relay' : ''}`; warn = warn || ms > 160;
+      // say so once when the line between the two players is slow, so nobody blames their thumbs
+      if (!linkWarned && g.ph === 'fight' && g.pt > 4 && ms > 190) {
+        linkWarned = true;
+        toast(st.relay ? 'Your two networks will not connect directly, so punches take the long way round. Same Wi-Fi fixes it.' : 'Slow connection between you two. Hits will land a little late.', 5);
+      }
+    }
+  }
+  setTxt('netstat', text);
+  if (hc.nsw !== warn) { hc.nsw = warn; el.classList.toggle('warn', warn); }
+}
 function frame() {
   requestAnimationFrame(frame);
   const now = performance.now();
   let dt = (now - last) / 1000; last = now;
   if (document.hidden) return;
+  if (!pace.manual) paceFrame(dt * 1000);
   if (dt > 0.1) dt = 0.1;
   for (let i = timers.length - 1; i >= 0; i--) if (now >= timers[i].at) { const t = timers[i]; timers.splice(i, 1); t.fn(); }
 
@@ -589,8 +672,8 @@ function frame() {
   if (S.mode === 'net') netReceive(now);
   acc += dt; let n = 0;
   if (dbg.paused) { acc = 0; dt = 0; }
-  while (acc >= H && n < 7) { simStep(now); acc -= H; n++; }
-  if (n === 7) acc = 0;
+  while (acc >= H && n < MAX_STEPS) { simStep(now); acc -= H; n++; }
+  if (n === MAX_STEPS) acc = 0;
   if (S.auth) authUpdate(dt);
   if (S.mode === 'net') netSend(now);
   if (g.ph === 'matchEnd' && !S.resultShown && S.mode !== 'attract' && now > S.resultAt && (S.screen === 'game' || S.screen === 'confirm')) showResult();
@@ -609,6 +692,7 @@ function frame() {
   }
   blood.update(dt, F, V);
   V[0].sync(F[0]); V[1].sync(F[1]); V[0].update(dt); V[1].update(dt);
+  uploadSkins(now, 1);
   updateCamera(dt);
   if (!$('hud').hidden) hud();
   hitFlash *= Math.exp(-dt * 4);
@@ -621,12 +705,7 @@ function frame() {
   if (uiT > 0.25) { uiT = 0; if (S.screen === 'room') renderRoom(); else if (S.screen === 'menu') renderMenu(); else if (S.screen === 'join') renderGames(); }
   if (bannerT && now > bannerT) { bannerT = 0; $('banner').classList.remove('show', 'hold'); }
   if (toastT && now > toastT) { toastT = 0; $('toast').classList.remove('show'); }
-  // drop quality if the device is struggling
-  perfT += dt; perfN++;
-  if (perfT > 2.5) {
-    const ms = (perfT / perfN) * 1000; perfT = 0; perfN = 0;
-    if (ms > 27 && quality > 0) { if (++perfBad >= 2) { perfBad = 0; quality--; stage.setQuality(quality); layout(); } } else perfBad = 0;
-  }
+  if (now - pace.statT > 500) { pace.statT = now; if (!$('hud').hidden) linkReadout(now); }
 }
 
 bindUI();
@@ -637,4 +716,4 @@ net.init();
 requestAnimationFrame(frame);
 // expose a little for debugging
 // test hook, only when served from a developer's machine
-if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__gj = { S, F, V, net, np, stage, get g() { return g; }, startPractice, input, blood, cam, dbg, bots, step(n) { for (let i = 0; i < n; i++) { simStep(performance.now()); authUpdate(H); } }, applyResult };
+if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__gj = { S, F, V, net, np, stage, pace, paceFrame, pend, flinch, get g() { return g; }, startPractice, input, blood, cam, dbg, bots, step(n) { for (let i = 0; i < n; i++) { simStep(performance.now()); authUpdate(H); } }, applyResult };

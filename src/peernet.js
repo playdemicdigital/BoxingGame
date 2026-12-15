@@ -16,6 +16,7 @@ const now = () => performance.now();
 export class PeerNet {
   constructor() {
     this.kind = 'p2p'; this.joinWait = 14;
+    this.sentAt = new Float64Array(64); this.sentQ = new Int32Array(64); this.statT = 0;
     this.status = 'connecting'; // connecting | online | offline
     this.name = 'Fighter'; this.role = null; this.code = ''; this.ch = null; this.hostState = 0;
     this.onChange = () => {};
@@ -27,7 +28,8 @@ export class PeerNet {
     this.list = []; this.listWanted = 0; this.lastProbe = -1e9; this.probing = false; this.probeGen = 0;
     this.joinFailed = false; this.unsupported = false; this.retryT = 0;
     // tests point this at a local matchmaking server; only honoured on a developer's machine
-    this.server = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && window.__gjPeerServer ? window.__gjPeerServer : {};
+    this.dev = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+    this.server = this.dev && window.__gjPeerServer ? window.__gjPeerServer : {};
   }
 
   // ---- lifecycle ----
@@ -56,6 +58,9 @@ export class PeerNet {
       }
     });
   }
+  // ms between fight updates. A direct link is cheap, so send every frame; a relayed one is slow
+  // anyway and runs on somebody's free server, so go easy on it.
+  get sendEvery() { for (const l of this.links.values()) if (l.relay) return 32; return 15; }
   setStatus(s) { if (this.status !== s) { this.status = s; this.retryT = now(); this.onChange(); } }
   get connected() { return this.status === 'online' && !!this.base && this.base.open; }
   tick() {
@@ -65,6 +70,7 @@ export class PeerNet {
     // keep-alive, so each side can tell a quiet opponent from a gone one
     if (this.ch) this.flush();
     for (const [id, l] of this.links) if (t - l.last > 6000) this.drop(id);
+    if (this.links.size && t - this.statT > 2500) { this.statT = t; for (const l of this.links.values()) this.readRoute(l); }
     // the public list is only refreshed while somebody is looking at it
     if (this.connected && !this.ch && t - this.listWanted < 2500 && !this.probing && t - this.lastProbe > 6500) this.probe();
   }
@@ -204,16 +210,23 @@ export class PeerNet {
     const id = c.peer;
     c.on('open', () => {
       if (!this.ch) { try { c.close(); } catch (e) {} return; }
-      this.links.set(id, { conn: c, seq: -1, last: now(), obj: null });
+      this.links.set(id, { conn: c, seq: -1, last: now(), obj: null, rtt: null, relay: null });
       this.flush();
     });
     c.on('data', (d) => {
       const l = this.links.get(id);
       if (!l || l.conn !== c || !d || typeof d !== 'object' || typeof d.q !== 'number' || !d.p || typeof d.p !== 'object') return;
-      l.last = now();
+      const t = now();
+      l.last = t;
+      // round trip: they tell us which of our messages they last saw and how long they sat on it
+      const e = d.e;
+      if (Array.isArray(e) && typeof e[0] === 'number' && typeof e[1] === 'number' && this.sentQ[e[0] & 63] === e[0]) {
+        const r = t - this.sentAt[e[0] & 63] - e[1];
+        if (r >= 0 && r < 5000) l.rtt = l.rtt === null ? r : l.rtt + (r - l.rtt) * (r < l.rtt ? 0.3 : 0.08);
+      }
       if (d.q <= l.seq) return; // messages may overtake each other; only the newest state counts
-      l.seq = d.q;
-      l.obj = Object.freeze({ peer: id, isMe: false, sameTab: false, guest: false, presence: d.p });
+      l.seq = d.q; l.seqAt = t;
+      l.obj = Object.freeze({ peer: id, isMe: false, sameTab: false, guest: false, presence: d.p, at: t });
     });
     c.on('close', () => { const l = this.links.get(id); if (l && l.conn === c) this.drop(id); });
     c.on('error', () => {});
@@ -230,14 +243,43 @@ export class PeerNet {
   }
   flush() {
     if (!this.links.size) return;
-    const msg = { q: ++this.seq, p: this.mine };
+    const q = ++this.seq, t = now();
+    this.sentAt[q & 63] = t; this.sentQ[q & 63] = q;
     for (const l of this.links.values()) {
       const c = l.conn; if (!c.open) continue;
-      // every message is the whole state, so when the link is backed up it is better to skip than to queue
+      // every message is the whole state, so when the link is backed up it is better to skip than to
+      // queue: anything waiting in line only arrives late
       const dc = c.dataChannel;
-      if (dc && dc.bufferedAmount > 24000) continue;
-      try { c.send(msg); } catch (e) {}
+      if (dc && dc.bufferedAmount > 2500) continue;
+      const m = { q, p: this.mine, e: [l.seq, Math.round(t - (l.seqAt || t))] };
+      const lag = this.dev ? +window.__gjLag || 0 : 0; // tests can pretend the two players are far apart
+      try {
+        if (lag) { const copy = JSON.stringify(m); setTimeout(() => { try { if (c.open) c.send(JSON.parse(copy)); } catch (e) {} }, lag); }
+        else c.send(m);
+      } catch (e) {}
     }
+  }
+  // Is this link direct, or passed along by a relay server (slower, used when the networks block a direct line)?
+  readRoute(l) {
+    const pc = l.conn && l.conn.peerConnection;
+    if (!pc || !pc.getStats) return;
+    pc.getStats().then((rep) => {
+      let pair = null; const byId = new Map();
+      rep.forEach((r) => {
+        byId.set(r.id, r);
+        if (r.type === 'transport' && r.selectedCandidatePairId) pair = r.selectedCandidatePairId;
+      });
+      let cp = pair ? byId.get(pair) : null;
+      if (!cp) rep.forEach((r) => { if (r.type === 'candidate-pair' && (r.selected || (r.nominated && r.state === 'succeeded'))) cp = r; });
+      if (!cp) return;
+      const a = byId.get(cp.localCandidateId), b = byId.get(cp.remoteCandidateId);
+      l.relay = !!((a && a.candidateType === 'relay') || (b && b.candidateType === 'relay'));
+    }).catch(() => {});
+  }
+  // what the fight screen shows about the link: round trip in ms, and whether it goes through a relay
+  stats() {
+    for (const l of this.links.values()) return { rtt: l.rtt, relay: l.relay };
+    return null;
   }
   myId() { const p = this.role === 'h' ? this.hostPeer : this.base; return p ? p.id : ''; }
   me() { return this.ch ? { peer: this.myId(), isMe: true, sameTab: true, guest: false, presence: this.mine } : null; }

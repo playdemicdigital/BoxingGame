@@ -74,6 +74,9 @@ button:focus-visible, input:focus-visible { outline: 0.15em solid var(--gold); o
 @keyframes flash { 50% { background: #ff7b39; } }
 #clock { display: flex; flex-direction: column; align-items: center; line-height: 1; min-width: 5.4em; padding: 0.3em 0.7em 0.36em; background: var(--panel); border: 0.1em solid var(--line); border-top: 0; }
 #rnd { font-weight: 700; font-size: 0.78em; letter-spacing: 0.16em; color: var(--gold); }
+#build { align-self: center; font-size: 0.7em; letter-spacing: 0.08em; opacity: 0.45; }
+#netstat { position: absolute; top: 8.3em; left: 50%; transform: translateX(-50%); font-size: 0.6em; font-weight: 600; letter-spacing: 0.08em; opacity: 0.55; white-space: nowrap; font-variant-numeric: tabular-nums; text-shadow: 0 1px 2px #000; }
+#netstat.warn { color: #ffb648; opacity: 0.95; }
 #time { font-family: var(--display); font-size: 1.7em; font-variant-numeric: tabular-nums; font-weight: 400; margin-top: 0.08em; }
 #quit { position: absolute; top: 3.9em; left: 50%; transform: translateX(-50%); pointer-events: auto; background: none; border: 0; color: var(--muted); font-size: 0.8em; letter-spacing: 0.12em; font-weight: 600; padding: 0.5em 0.8em; text-transform: uppercase; }
 
@@ -178,6 +181,7 @@ claude-share { --claude-color: #ece7da; --claude-background: rgba(12, 14, 20, 0.
       <div class="sta" id="stw1"><b id="st1"></b><i class="mk"></i><em>Gassed</em></div>
     </div>
     <button id="quit" type="button">Leave fight</button>
+    <small id="netstat"></small>
   </div>
 
   <div id="banner"></div>
@@ -212,6 +216,7 @@ claude-share { --claude-color: #ece7da; --claude-background: rgba(12, 14, 20, 0.
       <button class="link" id="mSound" type="button">Sound on</button>
       <button class="link" id="mFull" type="button">Full screen</button>
       <claude-share></claude-share>
+      <small id="build"></small>
     </div>
   </section>
 

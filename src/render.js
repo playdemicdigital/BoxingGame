@@ -222,16 +222,20 @@ class PartSkin {
     const [w, h] = TEX_SIZE[kind];
     this.kind = kind; this.shape = shape; this.w = w; this.h = h;
     this.c = document.createElement('canvas'); this.c.width = w; this.c.height = h;
-    this.ctx = this.c.getContext('2d');
+    // kept in ordinary memory: these canvases are small and get copied to the graphics chip often
+    this.ctx = this.c.getContext('2d', { willReadFrequently: true }) || this.c.getContext('2d');
     this.base = document.createElement('canvas'); this.base.width = w; this.base.height = h;
     paintBase(kind, this.base.getContext('2d'), w, h, pal, side);
     this.tex = new THREE.CanvasTexture(this.c);
-    this.tex.colorSpace = THREE.SRGBColorSpace; this.tex.wrapS = THREE.RepeatWrapping; this.tex.anisotropy = 2;
+    this.tex.colorSpace = THREE.SRGBColorSpace; this.tex.wrapS = THREE.RepeatWrapping;
+    this.tex.generateMipmaps = false; this.tex.minFilter = THREE.LinearFilter; // re-uploads stay cheap
     this.pxX = w / shape.circ; this.pxY = h / shape.h;
     this.drips = [];
+    this.dirty = false; this.urgent = false; this.upAt = 0;
+    ALL_SKINS.push(this);
     this.reset();
   }
-  reset() { this.ctx.globalCompositeOperation = 'source-over'; this.ctx.globalAlpha = 1; this.ctx.drawImage(this.base, 0, 0); this.drips.length = 0; this.tex.needsUpdate = true; }
+  reset() { this.ctx.globalCompositeOperation = 'source-over'; this.ctx.globalAlpha = 1; this.ctx.drawImage(this.base, 0, 0); this.drips.length = 0; this.dirty = true; this.urgent = true; }
   // body-local point -> [u, v]
   uv(x, y, z) {
     const s = this.shape;
@@ -245,7 +249,7 @@ class PartSkin {
       if (X + off < -80 || X + off > this.w + 80) continue;
       ctx.save(); ctx.translate(X + off, Y); ctx.scale(this.pxX, this.pxY); fn(ctx); ctx.restore();
     }
-    this.tex.needsUpdate = true;
+    this.dirty = true; this.urgent = true;
   }
   bruise(u, v, r, strength, rand) {
     this.at(u, v, (ctx) => {
@@ -302,11 +306,38 @@ class PartSkin {
       ctx.beginPath(); ctx.moveTo(X, Y0); ctx.lineTo(X + Math.sin(d.len * 90) * 0.4, Y0 + step * this.pxY + 0.5); ctx.stroke();
       if (d.len >= d.max) this.drips.splice(i, 1);
     }
-    this.tex.needsUpdate = true;
+    this.dirty = true;
+  }
+}
+
+// Sending a painted canvas to the graphics chip is the costliest thing the page does on a phone, so
+// only a couple of skins go up per frame: fresh marks first, slow drips when there is room.
+const ALL_SKINS = [];
+let skinCursor = 0;
+export function uploadSkins(now, budget = 1) {
+  const n = ALL_SKINS.length; let sent = 0;
+  for (let pass = 0; pass < 2 && sent < budget; pass++) {
+    for (let k = 0; k < n && sent < budget; k++) {
+      const s = ALL_SKINS[(skinCursor + k) % n];
+      if (!s.dirty) continue;
+      if (pass === 0 ? !s.urgent : now - s.upAt < 120) continue;
+      s.dirty = false; s.urgent = false; s.upAt = now; s.tex.needsUpdate = true; sent++;
+      if (pass === 1) skinCursor = (skinCursor + k + 1) % n;
+    }
   }
 }
 
 // ---- a whole fighter --------------------------------------------------------------------------
+const BLOB_GEO = new THREE.PlaneGeometry(1, 1); BLOB_GEO.rotateX(-Math.PI / 2);
+let blobTex = null;
+function blobTexture() {
+  if (blobTex) return blobTex;
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(0.55, 'rgba(0,0,0,0.55)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+  return (blobTex = new THREE.CanvasTexture(c));
+}
 export class FighterView {
   constructor(scene, palIdx) {
     this.pal = PALETTES[palIdx];
@@ -314,6 +345,9 @@ export class FighterView {
     this.meshes = []; this.skins = []; this.gloves = []; this.gloveSkins = [];
     this.rand = makeRand(1234 + palIdx * 77);
     this.faceStage = 0; this.headDmg = 0; this.eyes = [0, 0];
+    // a soft dark patch on the canvas stands in for the real shadow on slower phones
+    this.blob = new THREE.Mesh(BLOB_GEO, new THREE.MeshBasicMaterial({ map: blobTexture(), transparent: true, depthWrite: false, opacity: 0.55, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+    this.blob.renderOrder = 1; this.blob.visible = false; scene.add(this.blob);
     for (let i = 0; i < NP; i++) {
       const kind = PART_SHAPE[i], shape = SHAPES[kind]();
       const side = (i === P.LUA || i === P.LFA || i === P.LTH || i === P.LSH) ? 1 : -1;
@@ -341,6 +375,15 @@ export class FighterView {
       const b = fighter.bodies[i], m = this.meshes[i];
       m.position.set(b.position.x, b.position.y, b.position.z);
       m.quaternion.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
+    }
+    const bl = this.blob;
+    if (bl.visible !== FighterView.blobs) bl.visible = FighterView.blobs;
+    if (bl.visible) {
+      const a = fighter.bodies[P.PELVIS].position, h = fighter.bodies[P.HEAD].position;
+      const dx = h.x - a.x, dz = h.z - a.z, lie = Math.min(1, Math.hypot(dx, dz) / 0.7);
+      bl.position.set(a.x + dx * 0.4, 0.003, a.z + dz * 0.4);
+      bl.rotation.y = Math.atan2(dx, dz);
+      bl.scale.set(0.85 + lie * 0.1, 1, 0.85 + lie * 1.0);
     }
   }
   reset() {
@@ -420,6 +463,7 @@ export class FighterView {
     sk.blood(u, v, size, this.rand, Math.random() < 0.3);
   }
 }
+FighterView.blobs = false;
 
 // ---- arena ------------------------------------------------------------------------------------
 function matTexture() {
@@ -468,19 +512,26 @@ function crowdTexture() {
   return t;
 }
 
+// [sharpness cap (device pixels per CSS pixel), shadows: 0 blob, 1 hard, 2 soft]
+const LEVELS = [[0.75, 0], [1, 0], [1.2, 1], [1.5, 1], [1.5, 2], [2, 2]];
 export class Stage {
   constructor(canvas) {
-    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    const dpr = window.devicePixelRatio || 1;
+    const phone = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    // dense phone screens hide jagged edges on their own; smoothing them again costs frames
+    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !(phone && dpr >= 2), powerPreference: 'high-performance' });
     r.outputColorSpace = THREE.SRGBColorSpace;
     r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.15;
     r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.pr = Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = dpr; this.level = -1; this.shadowMode = 2; this.pr = Math.min(dpr, 2);
+    this.startLevel = phone ? 3 : 5;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x040508);
     this.scene.fog = new THREE.Fog(0x040508, 14, 34);
     this.camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.08, 60);
     this.camera.position.set(4.5, 2.4, -5.5); this.camera.lookAt(0, 1.1, 0);
     this.build();
+    this.setLevel(this.startLevel);
   }
   build() {
     const s = this.scene;
@@ -507,15 +558,18 @@ export class Stage {
     const PX = RING + 0.22, postGeo = new THREE.CylinderGeometry(0.06, 0.07, 1.62, 10);
     const padGeo = new THREE.BoxGeometry(0.2, 1.05, 0.2);
     const corners = [[-1, -1, 0xc4122b], [1, 1, 0x1c58c4], [1, -1, 0xe9e4d6], [-1, 1, 0xe9e4d6]];
-    for (const [cx, cz, col] of corners) {
-      const p = new THREE.Mesh(postGeo, new THREE.MeshPhongMaterial({ color: 0x8d9198, shininess: 80 }));
-      p.position.set(cx * PX, 0.81, cz * PX); p.castShadow = true; s.add(p);
-      const pad = new THREE.Mesh(padGeo, new THREE.MeshLambertMaterial({ color: col }));
-      pad.position.set(cx * (PX - 0.12), 0.92, cz * (PX - 0.12)); pad.rotation.y = Math.PI / 4; pad.castShadow = true; s.add(pad);
-    }
+    const d = new THREE.Object3D();
+    const posts = new THREE.InstancedMesh(postGeo, new THREE.MeshPhongMaterial({ color: 0x8d9198, shininess: 80 }), 4);
+    const pads = new THREE.InstancedMesh(padGeo, new THREE.MeshLambertMaterial({ color: 0xffffff }), 4);
+    corners.forEach(([cx, cz, col], i) => {
+      d.rotation.set(0, 0, 0); d.position.set(cx * PX, 0.81, cz * PX); d.updateMatrix(); posts.setMatrixAt(i, d.matrix);
+      d.position.set(cx * (PX - 0.12), 0.92, cz * (PX - 0.12)); d.rotation.y = Math.PI / 4; d.updateMatrix(); pads.setMatrixAt(i, d.matrix);
+      pads.setColorAt(i, new THREE.Color(col));
+    });
+    posts.castShadow = true; pads.castShadow = true; s.add(posts); s.add(pads);
     // ropes: one mesh per side so the side nearest the camera can fade out of the way
     const ropeGeo = new THREE.CylinderGeometry(0.021, 0.021, PX * 2, 6);
-    const d = new THREE.Object3D(), cols = [0xc4122b, 0xf2efe6, 0x1c58c4, 0xf2efe6];
+    const cols = [0xc4122b, 0xf2efe6, 0x1c58c4, 0xf2efe6];
     this.ropes = [];
     for (let side = 0; side < 4; side++) {
       const m = new THREE.InstancedMesh(ropeGeo, new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true }), 4);
@@ -533,15 +587,17 @@ export class Stage {
     const crowd = new THREE.Mesh(new THREE.CylinderGeometry(17, 17, 11, 40, 1, true), new THREE.MeshBasicMaterial({ map: crowdTexture(), side: THREE.BackSide, fog: false }));
     crowd.position.y = 3.2; s.add(crowd);
     const rig = new THREE.Group(); rig.position.y = 6.2; s.add(rig);
-    const trussMat = new THREE.MeshLambertMaterial({ color: 0x1a1c22 }), lampMat = new THREE.MeshBasicMaterial({ color: 0xfff4dc, fog: false });
+    const truss = new THREE.InstancedMesh(new THREE.BoxGeometry(6.4, 0.14, 0.14), new THREE.MeshLambertMaterial({ color: 0x1a1c22 }), 4);
+    const lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(0.5, 0.06, 0.3), new THREE.MeshBasicMaterial({ color: 0xfff4dc, fog: false }), 20);
     for (let i = 0; i < 4; i++) {
-      const t = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.14, 0.14), trussMat);
-      t.position.set(i < 2 ? 0 : (i === 2 ? -3.2 : 3.2), 0, i < 2 ? (i === 0 ? -3.2 : 3.2) : 0); if (i >= 2) t.rotation.y = Math.PI / 2; rig.add(t);
+      const tx = i < 2 ? 0 : (i === 2 ? -3.2 : 3.2), tz = i < 2 ? (i === 0 ? -3.2 : 3.2) : 0;
+      d.position.set(tx, 0, tz); d.rotation.set(0, i >= 2 ? Math.PI / 2 : 0, 0); d.updateMatrix(); truss.setMatrixAt(i, d.matrix);
+      d.rotation.set(0, 0, 0);
       for (let k = -2; k <= 2; k++) {
-        const l = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.06, 0.3), lampMat);
-        l.position.copy(t.position); if (i < 2) l.position.x = k * 1.25; else l.position.z = k * 1.25; l.position.y = -0.11; rig.add(l);
+        d.position.set(i < 2 ? k * 1.25 : tx, -0.11, i < 2 ? tz : k * 1.25); d.updateMatrix(); lamps.setMatrixAt(i * 5 + (k + 2), d.matrix);
       }
     }
+    truss.frustumCulled = false; lamps.frustumCulled = false; rig.add(truss); rig.add(lamps);
     const cone = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 5.2, 7.2, 24, 1, true),
       new THREE.MeshBasicMaterial({ color: 0xfff0d0, transparent: true, opacity: 0.035, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
     cone.position.y = 2.6; s.add(cone);
@@ -554,10 +610,22 @@ export class Stage {
     this.camera.fov = w / h < 1.5 ? 62 : 52;
     this.camera.updateProjectionMatrix();
   }
-  setQuality(level) { // 2 = full, 1 = no soft shadows + lower res, 0 = no shadows
-    this.renderer.shadowMap.enabled = level > 0; this.key.castShadow = level > 0;
-    this.pr = Math.min(window.devicePixelRatio || 1, level === 2 ? 2 : level === 1 ? 1.5 : 1);
-    this.scene.traverse((o) => { if (o.material) o.material.needsUpdate = true; });
+  // Picture quality, 5 (best) to 0. The page starts phones at 3 and steps down while frames come slowly.
+  // Call resize() afterwards so the new sharpness takes effect.
+  setLevel(level) {
+    level = Math.max(0, Math.min(LEVELS.length - 1, level | 0));
+    const [cap, sh] = LEVELS[level];
+    this.level = level;
+    this.pr = cap < 1 ? cap * Math.min(this.dpr, 1) : Math.min(this.dpr, cap);
+    if (sh !== this.shadowMode) {
+      this.shadowMode = sh;
+      const sm = this.renderer.shadowMap;
+      sm.enabled = sh > 0; sm.type = sh === 2 ? THREE.PCFSoftShadowMap : THREE.BasicShadowMap; sm.needsUpdate = true;
+      this.key.castShadow = sh > 0;
+      if (this.key.shadow.map) { this.key.shadow.map.dispose(); this.key.shadow.map = null; }
+      FighterView.blobs = sh === 0;
+      this.scene.traverse((o) => { if (o.material) o.material.needsUpdate = true; });
+    }
   }
   render() {
     // ropes between the camera and the ring go see-through
