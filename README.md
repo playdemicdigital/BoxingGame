@@ -51,3 +51,5 @@ times a physics step. The browser tests in `test/` expect `node test/serve.mjs .
 `node test/peerserver.mjs` to be running (`test/net.mjs` wants `node test/serve.mjs dist 8765`). Of those,
 `p2p.mjs` plays a whole online fight between two browsers, `lag.mjs` does it with a pretend network delay
 (`LAG=80`), `pace.mjs` checks the quality stepping, and `prof.mjs` profiles a fight on a slowed-down CPU.
+`node test/live.mjs <site address>` needs no local servers: it plays a short fight between two browsers
+on the published site through the real matchmaking service.
