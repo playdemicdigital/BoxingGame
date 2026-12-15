@@ -11,7 +11,7 @@
 <title>Glass Jaw ragdoll boxing</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
 :root {
   /* One visual world: a fight poster pinned up in a dark arena. Slab display type, condensed body,
@@ -214,7 +214,7 @@ claude-share { --claude-color: #ece7da; --claude-background: rgba(12, 14, 20, 0.
       <button class="link" id="mHow" type="button">How to play</button>
       <button class="link" id="mSound" type="button">Sound on</button>
       <button class="link" id="mFull" type="button">Full screen</button>
-      <small id="build">build 67470</small>
+      <small id="build">build 15e1c</small>
     </div>
   </section>
 
@@ -299,7 +299,9 @@ claude-share { --claude-color: #ece7da; --claude-background: rgba(12, 14, 20, 0.
     ok = !!gl;
     var lose = gl && gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
   } catch (e) {}
-  if (ok) { var s = document.createElement('script'); s.src = 'game.js?v=67470'; document.body.appendChild(s); return; }
+  // connection settings are asked for straight away, so they are in hand before the game has loaded
+  try { if (ok && /^https?:$/.test(location.protocol) && window.fetch && !document.querySelector('meta[name="claude:search"]')) window.__gjRoute = fetch('relay.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }); } catch (e) {}
+  if (ok) { var s = document.createElement('script'); s.src = 'game.js?v=15e1c'; document.body.appendChild(s); return; }
   var st = document.getElementById('mStatus'); st.className = 'status bad';
   st.textContent = 'This browser has 3D graphics (WebGL) switched off, so the ring cannot load. Try another browser or device.';
   ['mHost', 'mJoin', 'mBot', 'mHow', 'mSound', 'mFull'].forEach(function (id) { document.getElementById(id).disabled = true; });

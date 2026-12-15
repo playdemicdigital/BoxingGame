@@ -1,0 +1,11 @@
+{
+  "stun": [
+    "stun:stun.chat.bilibili.com:3478",
+    "stun:stun.miwifi.com:3478",
+    "stun:stun.douyucdn.cn:18002",
+    "stun:stun.cloudflare.com:3478"
+  ],
+  "relays": [],
+  "relayFrom": "",
+  "publicRelay": true
+}

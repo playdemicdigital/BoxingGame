@@ -13,6 +13,38 @@ const roomId = (code) => PREFIX + 'room-' + code.toLowerCase();
 const slotId = (n) => PREFIX + 'slot-' + n;
 const now = () => performance.now();
 
+// How two phones find a way to each other.
+// "stun" servers only tell a phone its own public address, so the two can connect directly. The
+// usual choice, Google's, is blocked in mainland China, where it left every fight on the relay; these
+// answer from inside China, with Cloudflare's for everywhere else. Ones that cannot be reached are
+// simply ignored.
+// "relays" carry the whole fight when the two networks refuse a direct line. The last entry is the
+// free public one that comes with the matchmaking service (Europe / US): slow from far away, but it
+// keeps a fight possible. Nearer ones go in relay.json, next to the page, and are tried alongside it.
+const ROUTE = {
+  stun: ['stun:stun.chat.bilibili.com:3478', 'stun:stun.miwifi.com:3478', 'stun:stun.douyucdn.cn:18002', 'stun:stun.cloudflare.com:3478'],
+  relays: [],
+  publicRelay: { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' },
+};
+const okUrl = (u, re) => typeof u === 'string' && u.length < 200 && re.test(u);
+function cleanRelay(r) {
+  if (!r || typeof r !== 'object') return null;
+  const urls = (Array.isArray(r.urls) ? r.urls : [r.urls]).filter((u) => okUrl(u, /^turns?:[\w.\-:\[\]]+(\?transport=(udp|tcp))?$/i));
+  if (!urls.length || typeof r.username !== 'string' || typeof r.credential !== 'string') return null;
+  return { urls, username: r.username.slice(0, 300), credential: r.credential.slice(0, 300) };
+}
+const getJson = (url) => (typeof fetch === 'function' ? fetch(url, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)) : Promise.resolve(null));
+// The promise's answer, or null if none has come after ms. The clock is read twice: a slow phone
+// freezes for a moment while it draws its first frames, and an answer that arrived during the freeze
+// must not be thrown away just because the timer came due in the same instant.
+function within(promise, ms) {
+  return new Promise((res) => {
+    let done = false; const fin = (v) => { if (!done) { done = true; res(v); } };
+    Promise.resolve(promise).then(fin, () => fin(null));
+    setTimeout(() => setTimeout(() => fin(null), 300), ms);
+  });
+}
+
 export class PeerNet {
   constructor() {
     this.kind = 'p2p'; this.joinWait = 14;
@@ -27,6 +59,7 @@ export class PeerNet {
     this.links = new Map();      // remote peer id -> { conn, seq, last, obj }
     this.list = []; this.listWanted = 0; this.lastProbe = -1e9; this.probing = false; this.probeGen = 0;
     this.joinFailed = false; this.unsupported = false; this.retryT = 0;
+    this.ice = null; this.ownRelays = 0;
     // tests point this at a local matchmaking server; only honoured on a developer's machine
     this.dev = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
     this.server = this.dev && window.__gjPeerServer ? window.__gjPeerServer : {};
@@ -34,11 +67,47 @@ export class PeerNet {
 
   // ---- lifecycle ----
   async init() {
+    await this.loadRoute();
     this.openBase();
     setInterval(() => this.tick(), 500);
     window.addEventListener('online', () => { if (this.status !== 'online') this.openBase(); });
   }
-  mkPeer(id) { return id ? new Peer(id, { debug: 0, ...this.server }) : new Peer({ debug: 0, ...this.server }); }
+  // relay.json sits next to the page, so relay servers can be added or swapped without rebuilding the
+  // game. Everything in it is optional; without the file the built-in list is used.
+  //   { "stun": ["stun:host:port", ...],
+  //     "relays": [{ "urls": ["turn:host:3478"], "username": "...", "credential": "..." }],
+  //     "relayFrom": "https://...",        a web address that answers with a list like "relays"
+  //     "publicRelay": false }             drop the far-away free relay
+  async loadRoute() {
+    const stun = ROUTE.stun.slice(); let relays = []; let pub = true;
+    if (/^https?:$/.test(location.protocol)) {
+      try {
+        // the page asks for the file as soon as it opens; fall back to asking here
+        const j = await within(window.__gjRoute || getJson(new URL('relay.json', location.href).href), 2500);
+        if (j && typeof j === 'object') {
+          if (Array.isArray(j.stun)) { const u = j.stun.filter((x) => okUrl(x, /^stun:[\w.\-:\[\]]+$/i)).slice(0, 6); if (u.length) { stun.length = 0; stun.push(...u); } }
+          if (Array.isArray(j.relays)) relays = j.relays.map(cleanRelay).filter(Boolean).slice(0, 4);
+          if (j.publicRelay === false) pub = false;
+          if (okUrl(j.relayFrom, /^https:\/\//i)) {
+            const got = await within(getJson(j.relayFrom), 3000);
+            if (Array.isArray(got)) relays = relays.concat(got.map(cleanRelay).filter(Boolean)).slice(0, 6);
+          }
+        }
+      } catch (e) {}
+    }
+    if (!relays.length) pub = true; // never leave a fight with no relay at all
+    const ice = [{ urls: stun }, ...relays];
+    if (pub) ice.push(ROUTE.publicRelay);
+    this.ice = { iceServers: ice, sdpSemantics: 'unified-plan' };
+    // tests can force every fight through the relay, to check that path on one machine
+    if (this.dev && window.__gjRelayOnly) this.ice.iceTransportPolicy = 'relay';
+    this.ownRelays = relays.length;
+  }
+  mkPeer(id) {
+    const opt = { debug: 0, ...this.server };
+    if (this.ice) opt.config = this.ice;
+    return id ? new Peer(id, opt) : new Peer(opt);
+  }
   openBase() {
     if (this.unsupported) return;
     if (this.base && !this.base.destroyed) { try { this.base.destroy(); } catch (e) {} }

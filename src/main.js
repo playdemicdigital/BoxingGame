@@ -647,11 +647,11 @@ function linkReadout(now) {
     const st = net.stats();
     if (st && st.rtt !== null) {
       const ms = Math.round(st.rtt);
-      text += ` · ${ms} ms${st.relay ? ' relay' : ''}`; warn = warn || ms > 160;
+      text += ` · ${ms} ms${st.relay ? ' relay' : st.relay === false ? ' direct' : ''}`; warn = warn || ms > 160 || !!st.relay;
       // say so once when the line between the two players is slow, so nobody blames their thumbs
       if (!linkWarned && g.ph === 'fight' && g.pt > 4 && ms > 190) {
         linkWarned = true;
-        toast(st.relay ? 'Your two networks will not connect directly, so punches take the long way round. Same Wi-Fi fixes it.' : 'Slow connection between you two. Hits will land a little late.', 5);
+        toast(st.relay ? 'Your two networks will not connect directly, so this fight is going through a relay and hits land late. Wi-Fi on both phones usually connects directly.' : 'Slow connection between you two. Hits will land a little late.', 6);
       }
     }
   }

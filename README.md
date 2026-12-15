@@ -19,6 +19,34 @@ During a fight a small readout under the clock shows the frame rate and, online,
 other player in milliseconds. `relay` after the number means the two networks would not connect directly
 and the fight is going through a relay server, which is slower; being on the same Wi-Fi avoids it.
 
+## Connection settings (`relay.json`)
+
+Two phones connect directly whenever their networks allow it. To try, each phone first asks a small
+helper server (STUN) what its public address is. The usual helper, Google's, is blocked in mainland
+China, so the game uses helpers that answer there, plus Cloudflare's for everywhere else.
+
+When the networks refuse a direct line (common on mobile data), the fight goes through a relay server
+(TURN). The only one built in is the free public relay that comes with the matchmaking service, which
+is in Europe / the US and slow from far away. To add a nearer one, edit `relay.json` in the repository
+root; the page reads it every time it opens, so no rebuild is needed:
+
+```json
+{
+  "stun": ["stun:stun.chat.bilibili.com:3478", "stun:stun.miwifi.com:3478"],
+  "relays": [{ "urls": ["turn:203.0.113.10:3478"], "username": "glassjaw", "credential": "a-password" }],
+  "relayFrom": "",
+  "publicRelay": true
+}
+```
+
+- `relays`: your own relay servers. The username and password are visible to anyone who opens the file,
+  so treat them as public and cap the relay's bandwidth on the server.
+- `relayFrom`: instead of fixed entries, a web address that answers with a list in the same shape (some
+  relay services hand out short-lived logins this way).
+- `publicRelay`: set to `false` to stop using the far-away free relay once you have your own.
+
+Every key is optional, and a missing or broken file just means the built-in list.
+
 ## Keeping it fast on phones
 
 - Each player simulates only their own fighter and sends its pose every frame. The other side shows it a
@@ -50,6 +78,7 @@ Quick checks: `node test/sim.mjs` and `node test/gas.mjs` run the physics headle
 times a physics step. The browser tests in `test/` expect `node test/serve.mjs . 8766` and
 `node test/peerserver.mjs` to be running (`test/net.mjs` wants `node test/serve.mjs dist 8765`). Of those,
 `p2p.mjs` plays a whole online fight between two browsers, `lag.mjs` does it with a pretend network delay
-(`LAG=80`), `pace.mjs` checks the quality stepping, and `prof.mjs` profiles a fight on a slowed-down CPU.
+(`LAG=80`), `pace.mjs` checks the quality stepping, `route.mjs` checks the connection settings, and
+`prof.mjs` profiles a fight on a slowed-down CPU.
 `node test/live.mjs <site address>` needs no local servers: it plays a short fight between two browsers
 on the published site through the real matchmaking service.

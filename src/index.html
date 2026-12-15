@@ -12,7 +12,7 @@
 <meta name="claude:search" content="Glass Jaw is a two-player 3D boxing game with active ragdoll physics, played in landscape on a phone. Host or join a fight from the lobby, or spar with the CPU, then move with the left joystick and throw left and right jabs and hooks, or hold a block that burns stamina, over three rounds. Run out of stamina and the fighter is gassed until it recovers. Fighters bruise, bleed, fall and get back up in a dark arena seen from a third-person camera. Also called a physics fighting game, ragdoll boxing or multiplayer brawler.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
 :root {
   /* One visual world: a fight poster pinned up in a dark arena. Slab display type, condensed body,
@@ -301,6 +301,8 @@ claude-share { --claude-color: #ece7da; --claude-background: rgba(12, 14, 20, 0.
     ok = !!gl;
     var lose = gl && gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
   } catch (e) {}
+  // connection settings are asked for straight away, so they are in hand before the game has loaded
+  try { if (ok && /^https?:$/.test(location.protocol) && window.fetch && !document.querySelector('meta[name="claude:search"]')) window.__gjRoute = fetch('relay.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }); } catch (e) {}
   if (ok) { var s = document.createElement('script'); s.src = 'game.js'; document.body.appendChild(s); return; }
   var st = document.getElementById('mStatus'); st.className = 'status bad';
   st.textContent = 'This browser has 3D graphics (WebGL) switched off, so the ring cannot load. Try another browser or device.';
