@@ -1,0 +1,27 @@
+import { makeWorld, H } from '../src/phys.js';
+import { Fighter, P, JAB, HOOK } from '../src/fighter.js';
+const { world, mats } = makeWorld();
+const A = new Fighter(world, mats, 0), B = new Fighter(world, mats, 1);
+A.fresh(0, -0.4, 0); B.fresh(0, 0.4, Math.PI);
+let t = 0; const hits = []; const log = [];
+const step = (n, fn) => { for (let i = 0; i < n; i++) { for (const [f, o] of [[A, B], [B, A]]) { f.aimYaw = Math.atan2(o.pos.x - f.pos.x, o.pos.z - f.pos.z); f.tgtHead = o.headPos; f.oppPos = o.pos; } if (fn) fn(i); A.update(H); B.update(H); hits.length = 0; A.checkHits(B, hits); for (const h of hits) { const r = B.receiveHit(h, 0.6); log.push(`${h.type === JAB ? 'jab' : 'hook'} part${h.part} pow=${h.pow.toFixed(1)} dmg=${r.dmg} blk=${r.blk}`); } world.step(H); t += H; for (const f of [A, B]) { for (const e of f.ev) if (e.t === 'gassed' || e.t === 'recovered' || e.t === 'guard') console.log(`  t=${t.toFixed(2)} F${f.idx} ${e.t} st=${f.st.toFixed(1)}`); f.ev.length = 0; } } };
+step(120);
+console.log('--- B holds block until the tank is empty'); B.inp.block = true; let t0 = t, off = -1;
+step(120 * 7, () => { if (off < 0 && t > t0 + 0.2 && !B.blk.on) off = t - t0; });
+console.log(`block stayed up ${off.toFixed(2)}s; now exh=${B.exh} st=${B.st.toFixed(1)} blk.on=${B.blk.on} (button still held)`);
+B.inp.block = false; step(10); B.inp.block = true; step(60);
+console.log(`re-pressed after recovery: blk.on=${B.blk.on} st=${B.st.toFixed(1)}`); B.inp.block = false; step(240);
+console.log('--- A punches a blocking B'); B.st = 100; B.hp = 100; B.inp.block = true; step(30); log.length = 0;
+for (let k = 0; k < 4; k++) { A.st = 100; A.punch(k % 2, k < 2 ? JAB : HOOK); step(k < 2 ? 70 : 100); }
+console.log('  ' + log.join(' | ')); console.log(`  B hp=${B.hp.toFixed(1)} st=${B.st.toFixed(1)}`);
+B.inp.block = false; step(120);
+console.log('--- normal vs gassed punches on an open B');
+const peak = (type, arm) => { let pk = 0; const fa = A.bodies[arm === 0 ? P.LFA : P.RFA]; A.punch(arm, type); let n = 0; step(160, () => { pk = Math.max(pk, fa.velocity.length()); if (A.arms[arm].type) n++; }); return `peak ${pk.toFixed(1)} m/s, lasts ${(n * H).toFixed(2)}s`; };
+A.st = 100; B.hp = 100; B.st = 100; log.length = 0; console.log('  normal jab :', peak(JAB, 0), '|', log.join(' ')); log.length = 0;
+A.st = 100; B.hp = 100; console.log('  normal hook:', peak(HOOK, 1), '|', log.join(' ')); log.length = 0;
+A.st = 3; A.punch(0, JAB); step(160); console.log(`  after a punch at 3 stamina: exh=${A.exh} st=${A.st.toFixed(1)}`); log.length = 0;
+A.gas(); B.hp = 100; console.log('  gassed jab :', peak(JAB, 0), '|', log.join(' ')); log.length = 0;
+A.gas(); B.hp = 100; console.log('  gassed hook:', peak(HOOK, 1), '|', log.join(' ')); log.length = 0;
+A.gas(); t0 = t; A.inp.block = true; step(30); console.log(`  gassed block attempt: blk.on=${A.blk.on}`); A.inp.block = false;
+let rec = -1; step(120 * 5, () => { if (rec < 0 && !A.exh) rec = t - t0; }); console.log(`  recovered after ${rec.toFixed(2)}s, st=${A.st.toFixed(1)}`);
+let nan = false; for (const f of [A, B]) for (const b of f.bodies) if (!isFinite(b.position.x + b.position.y + b.position.z)) nan = true; console.log('NaN?', nan);

@@ -1,0 +1,11 @@
+import { createRequire } from 'node:module'; const require = createRequire(import.meta.url); const { chromium } = require('playwright');
+import { out } from './out.mjs';
+const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+const ctx = await browser.newContext({ viewport: { width: 844, height: 390 } });
+await ctx.addInitScript(() => { const o = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (t, ...a) { return /webgl/.test(t) ? null : o.call(this, t, ...a); }; });
+const page = await ctx.newPage(); const errs = [];
+page.on('pageerror', (e) => errs.push(e.message));
+await page.goto('http://localhost:8765/'); await page.waitForTimeout(800);
+console.log('status:', await page.textContent('#mStatus'), '| disabled:', await page.$eval('#mBot', (b) => b.disabled), '| errors:', errs.length);
+await page.screenshot({ path: out + '/nogl.png' });
+await browser.close();
